@@ -56,6 +56,27 @@
     .prefix-box.p-approved { color: var(--green); }
     .prefix-box.p-rejected { color: #ff6b6b; }
     .prefix-text { color: var(--amber); font-size: 16px; }
+    .online { display: grid; gap: 14px; }
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+    .tile { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; display: grid; gap: 2px; }
+    .tile b { font-size: 28px; color: var(--amber); }
+    .tile .up { color: var(--green); } .tile .down { color: #ff6b6b; }
+    .panel { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+    .panel h3 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+    .legend { font-size: 13px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+    .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--orange); vertical-align: -1px; margin-right: 4px; }
+    .sw.pk { height: 2px; background: var(--amber); vertical-align: 3px; }
+    .chart { display: block; width: 100%; height: auto; }
+    .chart text { fill: var(--muted); font-size: 12px; font-family: var(--font); }
+    .chart .grid { stroke: var(--line); stroke-width: 1; }
+    .chart .bar { fill: var(--orange); }
+    .chart .peak { stroke: var(--amber); stroke-width: 2; }
+    .chart .hit { fill: transparent; }
+    .chart .hit:hover { fill: rgba(255, 179, 71, .08); }
+    .tip { position: fixed; z-index: 5; pointer-events: none; background: #120505; border: 1px solid var(--orange); border-radius: 6px; padding: 6px 8px; font-size: 13px; white-space: pre; }
+    table.days { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 6px; }
+    table.days td, table.days th { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: right; }
+    table.days td:first-child, table.days th:first-child { text-align: left; }
     @media (max-width: 640px) { header h1 { font-size: 18px; } }
   </style>
 </head>
@@ -71,6 +92,13 @@
       <option value="prefix">Префікси на перевірці</option>
       <option value="votes">Голоси та соцмережі</option>
     </select>
+    <select id="period" aria-label="Період" hidden>
+      <option value="7">7 днів</option>
+      <option value="30" selected>30 днів</option>
+      <option value="90">90 днів</option>
+      <option value="365">Рік</option>
+    </select>
+    <button id="onlineBtn">📈 Онлайн</button>
     <button id="refresh">Оновити</button>
     <button id="logout">Вийти</button>
   </header>
@@ -84,6 +112,8 @@
     </form>
     <div class="mono" id="mono" hidden></div>
     <div class="orders" id="orders"></div>
+    <div class="online" id="online" hidden></div>
+    <div class="tip" id="tip" hidden></div>
   </main>
 
   <script>
@@ -198,8 +228,118 @@
       }
     }
 
+    // ===== Онлайн: графіки з /api/admin/online (точки шле сервер раз на ~5 хв) =====
+    let onlineView = false;
+    const TZ = "Europe/Kiev";
+    const DOW = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"];
+    const kyiv = new Intl.DateTimeFormat("sv-SE", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" });
+    const kyivKey = (ms) => kyiv.format(new Date(ms)).replace(" ", "T"); // "2026-12-11T14"
+    const f1 = (v) => v == null ? "—" : (Math.round(v * 10) / 10).toLocaleString("uk-UA");
+    const dm = (d) => d.slice(8, 10) + "." + d.slice(5, 7);
+
+    function setView(online) {
+      onlineView = online;
+      $("#online").hidden = !online; $("#orders").hidden = online; $("#filter").hidden = online; $("#period").hidden = !online;
+      if (online) $("#mono").hidden = true;
+      $("#onlineBtn").textContent = online ? "📦 Замовлення" : "📈 Онлайн";
+      $("header h1").textContent = online ? "EVILVERSE · Онлайн" : "EVILVERSE · Замовлення";
+      online ? loadOnline() : load();
+    }
+
+    // Стовпчики = середній онлайн, риска = пік. Порожнє місце = сервер не надсилав дані.
+    function chart(rows, lab, tip) {
+      if (!rows.some((r) => r.avg != null)) return `<div class="empty">Ще немає даних</div>`;
+      const W = Math.max(300, $("#online").clientWidth - 26), H = 200, L = 30, B = 22, T = 8;
+      const top = Math.max(1, ...rows.map((r) => r.peak ?? r.avg ?? 0));
+      const step = top <= 5 ? 1 : top <= 10 ? 2 : top <= 25 ? 5 : top <= 50 ? 10 : top <= 100 ? 20 : 50;
+      const ymax = Math.ceil(top / step) * step;
+      const y = (v) => T + (H - T - B) * (1 - v / ymax);
+      const cw = (W - L) / rows.length, bw = Math.max(1, Math.min(28, cw - 2));
+      const every = Math.ceil(rows.length / Math.max(4, Math.floor(W / 60)));
+      let s = "";
+      for (let v = 0; v <= ymax; v += step) s += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+      rows.forEach((r, i) => {
+        const x = L + i * cw + (cw - bw) / 2;
+        if (r.avg != null) s += `<rect x="${x}" y="${y(r.avg)}" width="${bw}" height="${Math.max(0, y(0) - y(r.avg))}" rx="${Math.min(2, bw / 2)}" class="bar"/>`;
+        if (r.peak != null) s += `<line x1="${x}" x2="${x + bw}" y1="${y(r.peak)}" y2="${y(r.peak)}" class="peak"/>`;
+        const l = lab(r, i);
+        if (l && (r.allLab || i % every === 0)) s += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(l)}</text>`;
+        s += `<rect x="${L + i * cw}" y="0" width="${cw}" height="${H - B}" class="hit" data-tip="${esc(tip(r))}"/>`;
+      });
+      return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" class="chart" role="img">${s}</svg>`;
+    }
+    const tipOf = (title) => (r) => r.avg == null ? `${title(r)}\nнемає даних (сервер не надсилав)` : `${title(r)}\nсередній: ${f1(r.avg)}\nпік: ${r.peak ?? "—"}`;
+
+    async function loadOnline() {
+      if (!token) return showLogin();
+      const box = $("#online");
+      try {
+        const res = await fetch("/api/admin/online?days=" + encodeURIComponent($("#period").value), { headers: { Authorization: "Bearer " + token }, cache: "no-store" });
+        if (res.status === 401) return logout("Невірний токен");
+        const o = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(o.error || res.status);
+        if (!o.since) { box.innerHTML = `<div class="empty">Історія ще порожня. Перша точка з'явиться, коли сервер надішле статистику (раз на ~5 хв).</div>`; return; }
+
+        // Дні: від першої точки (або початку періоду) до сьогодні, пропуски — порожні
+        const byDay = new Map(o.daily.map((r) => [r.d, r]));
+        const start = Math.max(Date.parse(o.since), Date.now() - (o.days - 1) * 864e5);
+        const days = [];
+        for (let t = start; ; t += 432e5) { // крок 12 год, щоб перехід на літній/зимовий час не з'їв день
+          const d = kyivKey(Math.min(t, Date.now())).slice(0, 10);
+          if (!days.length || days[days.length - 1].d !== d) days.push(byDay.get(d) || { d, avg: null, peak: null, low: null, n: 0 });
+          if (t >= Date.now()) break;
+        }
+        const byH = new Map(o.hourly.map((r) => [r.t, r]));
+        const hours = [];
+        for (let i = 167; i >= 0; i--) {
+          const t = kyivKey(Date.now() - i * 36e5);
+          if (hours.length && hours[hours.length - 1].t === t) continue;
+          hours.push({ ...(byH.get(t) || { t, avg: null, peak: null }), allLab: true });
+        }
+        const hod = Array.from({ length: 24 }, (_, h) => o.byHour.find((r) => r.h === h) || { h, avg: null, peak: null });
+        const dow = [1, 2, 3, 4, 5, 6, 7].map((d) => o.byDow.find((r) => r.dow === d) || { dow: d, avg: null, peak: null });
+
+        const w = o.week;
+        const diff = w.cur != null && w.prev ? Math.round((w.cur / w.prev - 1) * 100) : null;
+        const ageMin = o.last ? Math.round((Date.now() - Date.parse(o.last.at)) / 6e4) : null;
+        const sinceDays = (Date.now() - Date.parse(o.since)) / 864e5;
+        box.innerHTML = `
+          <div class="tiles">
+            <div class="tile"><span class="muted">Зараз</span><b>${o.last ? o.last.online : "—"}${o.last && o.last.max ? `<span class="muted" style="font-size:16px"> / ${o.last.max}</span>` : ""}</b>
+              <span class="muted">${ageMin == null ? "" : ageMin < 2 ? "щойно" : ageMin + " хв тому"}</span></div>
+            <div class="tile"><span class="muted">Середній за 7 днів</span><b>${f1(w.cur)}</b>
+              <span class="${diff == null ? "muted" : diff >= 0 ? "up" : "down"}">${diff == null ? "минулого тижня даних ще немає" : (diff >= 0 ? "▲ +" : "▼ ") + diff + "% до минулого тижня (" + f1(w.prev) + ")"}</span></div>
+            <div class="tile"><span class="muted">Пік за 7 днів</span><b>${w.curPeak ?? "—"}</b>
+              <span class="muted">${w.prevPeak == null ? "" : "минулого тижня: " + w.prevPeak}</span></div>
+            <div class="tile"><span class="muted">Дані збираються з</span><b style="font-size:20px">${esc(new Date(o.since).toLocaleDateString("uk-UA"))}</b>
+              <span class="muted">${sinceDays < 7 ? "мало даних — висновки робити через 1–2 тижні" : "точка раз на ~5 хв"}</span></div>
+          </div>
+          <div class="legend"><span><i class="sw"></i>середній онлайн</span><span><i class="sw pk"></i>пік</span><span>час — Київ</span></div>
+          <div class="panel"><h3>По днях</h3>${chart(days, (r) => dm(r.d), tipOf((r) => dm(r.d)))}</div>
+          <div class="panel"><h3>Останні 7 днів, погодинно</h3>${chart(hours, (r) => r.t.slice(11) === "00" ? dm(r.t) : "", tipOf((r) => dm(r.t) + " " + r.t.slice(11) + ":00"))}</div>
+          <div class="panel"><h3>Коли грають: година доби (за ${o.days} дн.)</h3>${chart(hod, (r) => String(r.h).padStart(2, "0"), tipOf((r) => String(r.h).padStart(2, "0") + ":00–" + String(r.h).padStart(2, "0") + ":59"))}</div>
+          <div class="panel"><h3>День тижня (за ${o.days} дн.)</h3>${chart(dow, (r) => DOW[r.dow], tipOf((r) => DOW[r.dow]))}</div>
+          <details class="panel"><summary>Таблиця по днях</summary>
+            <table class="days"><tr><th>День</th><th>Середній</th><th>Пік</th><th>Мінімум</th><th>Точок</th></tr>
+            ${days.slice().reverse().map((r) => `<tr><td>${esc(r.d)}</td><td>${f1(r.avg)}</td><td>${r.peak ?? "—"}</td><td>${r.low ?? "—"}</td><td>${r.n}</td></tr>`).join("")}</table>
+          </details>`;
+      } catch (e) {
+        box.innerHTML = `<div class="empty">Помилка: ${esc(e.message)}</div>`;
+      }
+    }
+    $("#online").addEventListener("pointermove", (e) => {
+      const hit = e.target.closest("[data-tip]"), tip = $("#tip");
+      if (!hit) { tip.hidden = true; return; }
+      tip.textContent = hit.dataset.tip; tip.hidden = false;
+      const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+      tip.style.left = Math.max(8, x) + "px"; tip.style.top = (e.clientY + 14) + "px";
+    });
+    $("#online").addEventListener("pointerleave", () => { $("#tip").hidden = true; });
+    $("#onlineBtn").addEventListener("click", () => setView(!onlineView));
+    $("#period").addEventListener("change", loadOnline);
+
     function showLogin(error = "") {
-      $("#login").hidden = false; $("#orders").innerHTML = ""; $("#loginError").textContent = error;
+      $("#login").hidden = false; $("#orders").innerHTML = ""; $("#online").innerHTML = ""; $("#loginError").textContent = error;
     }
     function logout(error = "") { token = ""; sessionStorage.removeItem(KEY); showLogin(error); }
 
@@ -208,10 +348,10 @@
       token = $("#token").value.trim();
       sessionStorage.setItem(KEY, token);
       $("#login").hidden = true;
-      load();
+      onlineView ? loadOnline() : load();
     });
     $("#logout").addEventListener("click", () => logout());
-    $("#refresh").addEventListener("click", load);
+    $("#refresh").addEventListener("click", () => onlineView ? loadOnline() : load());
     $("#filter").addEventListener("change", load);
     $("#orders").addEventListener("click", async (e) => {
       const btn = e.target.closest("button[data-act]");
@@ -249,7 +389,7 @@
       }
     });
     if (token) load(); else showLogin();
-    setInterval(() => { if (token && !document.hidden) load(); }, 20000);
+    setInterval(() => { if (token && !document.hidden && !onlineView) load(); }, 20000);
   </script>
 </body>
 </html>
