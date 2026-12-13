@@ -1,6 +1,7 @@
 import { bearerMatches } from "@/lib/auth"
 import { ensureDeliveryColumns } from "@/lib/db/ensure"
-import { kvGet, kvSet } from "@/lib/kv"
+import { kvGet, kvSet, takeSlot } from "@/lib/kv"
+import { pool } from "@/lib/db"
 import { NICK_RE } from "@/lib/catalog"
 
 export const dynamic = "force-dynamic"
@@ -9,6 +10,7 @@ export const dynamic = "force-dynamic"
  * Топи гравців для сайту.
  *   POST /api/stats  ← сервер (HellPrime, токен DELIVERY_TOKEN) раз на 5 хв: { boards: { kills: [{name, value}], ... }, online, max }
  *   GET  /api/stats  → те самі дані + час оновлення (публічно)
+ * Онлайн ще й пишеться в таблицю online_history — графіки в адмінці (/api/admin/online).
  * Дошки беруться з ajLeaderboards (config.yml HellPrime → web-shop.stats-boards).
  */
 
@@ -35,6 +37,16 @@ export async function POST(req: Request) {
   }
   await ensureDeliveryColumns()
   await kvSet("server_stats", JSON.stringify(data))
+  // Історія онлайну для адмінки: не частіше ніж раз на 4 хв; помилка тут не ламає оновлення топів
+  if (data.online !== null) {
+    try {
+      if (await takeSlot("online_history_slot", 4 * 60_000)) {
+        const online = Math.min(10000, Math.max(0, Math.round(data.online)))
+        const max = data.max === null ? null : Math.min(10000, Math.max(0, Math.round(data.max)))
+        await pool.query("INSERT INTO online_history (online, max) VALUES ($1, $2)", [online, max])
+      }
+    } catch {}
+  }
   return Response.json({ ok: true })
 }
 

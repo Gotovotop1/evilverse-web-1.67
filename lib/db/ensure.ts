@@ -84,6 +84,13 @@ export function ensureDeliveryColumns() {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS social_claims_account ON social_claims (kind, account);
       CREATE UNIQUE INDEX IF NOT EXISTS social_claims_nick ON social_claims (kind, lower(nick));
+      -- Історія онлайну: точка раз на ~5 хв з POST /api/stats (для графіків в адмінці)
+      CREATE TABLE IF NOT EXISTS online_history (
+        at timestamptz NOT NULL DEFAULT now(),
+        online integer NOT NULL,
+        max integer
+      );
+      CREATE INDEX IF NOT EXISTS online_history_at ON online_history (at);
     `)
     .then(() => undefined)
     .catch((error) => {
